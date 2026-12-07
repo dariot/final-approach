@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Tower Control</title>
+<style>
+body{margin:0;background:#06120c;color:#8f8;font:13px monospace;display:flex;flex-direction:column;align-items:center}
+canvas{background:#031a0e;border:1px solid #2a5;cursor:crosshair;margin-top:6px}
+p{margin:6px;color:#6b6}
+</style></head><body>
+<canvas id="c" width="900" height="700"></canvas>
+<p>Click aircraft to select · click map to set heading · ↑/↓ altitude · <b>L</b> clear to land (approach from the WEST along the centerline, ≤3k) · <b>T</b> release departure · fly departures out their exit edge at ≥5k · <b>R</b> restart</p>
+<script>
+const c = document.getElementById('c'), g = c.getContext('2d'), W = 900, H = 700;
+const RX = 370, RY = 350, RL = 160; // runway threshold (west end) and length
+const D = Math.PI / 180, rnd = (a, b) => a + Math.random() * (b - a);
+const norm = a => (a % 360 + 360) % 360, diff = (a, b) => (b - a + 540) % 360 - 180;
+const brg = (x, y, tx, ty) => norm(Math.atan2(tx - x, -(ty - y)) / D); // 0=N, 90=E
+const callsign = () => ['AZA', 'DLH', 'BAW', 'AFR', 'KLM', 'IBE', 'SWR'][Math.random() * 7 | 0] + (100 + Math.random() * 900 | 0);
+
+let planes, deps, sel, score, landed, departed, t, nextArr, nextDep, msg, msgT, over;
+function reset() {
+  planes = []; deps = []; sel = null; score = 0; landed = 0; departed = 0; t = 0;
+  nextArr = 1; nextDep = 6; msg = ''; msgT = 0; over = false;
+}
+const say = m => { msg = m; msgT = 3; };
+
+function spawnArrival() {
+  const e = Math.random() * 4 | 0;
+  const [x, y] = [[rnd(60, W - 60), -10], [W + 10, rnd(60, H - 60)], [rnd(60, W - 60), H + 10], [-10, rnd(60, H - 60)]][e];
+  const h = norm(brg(x, y, W / 2, H / 2) + rnd(-20, 20));
+  const alt = 4 + (Math.random() * 5 | 0);
+  planes.push({ id: callsign(), x, y, hdg: h, tgtHdg: h, alt, tgtAlt: alt, spd: 26, arr: true, state: 'fly' });
+}
+
+function releaseDeparture() {
+  if (!deps.length) return say('No departures waiting');
+  if (planes.some(p => p.state === 'roll' || (p.state === 'final' && Math.hypot(p.x - RX, p.y - RY) < 120)))
+    return say('Runway busy');
+  const d = deps.shift();
+  planes.push({ id: d.id, exit: d.exit, x: RX + 10, y: RY, hdg: 90, tgtHdg: 90, alt: 0, tgtAlt: 0, spd: 0, arr: false, state: 'roll' });
+}
+
+function update(dt) {
+  t += dt; msgT -= dt;
+  if ((nextArr -= dt) <= 0) { spawnArrival(); nextArr = Math.max(7, 20 - t / 15) * rnd(0.7, 1.3); }
+  if ((nextDep -= dt) <= 0) {
+    if (deps.length < 5) deps.push({ id: callsign(), exit: 'NESW'[Math.random() * 4 | 0] });
+    nextDep = Math.max(9, 22 - t / 15) * rnd(0.7, 1.3);
+  }
+
+  for (const p of planes) {
+    if (p.state === 'roll') { // takeoff roll, rotate at ~70% runway
+      p.spd = Math.min(30, p.spd + 8 * dt);
+      if (p.x > RX + RL * 0.7) { p.state = 'fly'; p.tgtAlt = 3; }
+    } else if (p.state === 'final') {
+      p.tgtHdg = brg(p.x, p.y, RX, RY);
+      p.spd = 18;
+      const dist = Math.hypot(p.x - RX, p.y - RY);
+      p.alt = Math.min(p.alt, dist / 240 * 3); p.tgtAlt = p.alt;
+      if (dist < 5) { p.done = true; landed++; score += 10; say(p.id + ' landed'); }
+    } else if (p.cleared) { // check landing-gate geometry each frame
+      const dx = RX - p.x;
+      if (dx > 20 && dx < 260 && Math.abs(p.y - RY) < dx * 0.35 + 10 && Math.abs(diff(p.hdg, 90)) < 45 && p.alt <= 3.1) {
+        p.state = 'final'; say(p.id + ' established on final');
+      }
+    }
+    p.hdg = norm(p.hdg + Math.max(-30 * dt, Math.min(30 * dt, diff(p.hdg, p.tgtHdg))));
+    if (p.state !== 'final') p.alt += Math.max(-0.25 * dt, Math.min(0.25 * dt, p.tgtAlt - p.alt));
+    p.x += Math.sin(p.hdg * D) * p.spd * dt;
+    p.y -= Math.cos(p.hdg * D) * p.spd * dt;
+
+    if (p.x < -20 || p.x > W + 20 || p.y < -20 || p.y > H + 20) {
+      p.done = true;
+      if (p.arr) { score -= 10; say(p.id + ' left your airspace!'); }
+      else {
+        const edge = p.y < -20 ? 'N' : p.y > H + 20 ? 'S' : p.x < -20 ? 'W' : 'E';
+        if (edge === p.exit && p.alt >= 4.8) { departed++; score += 10; say(p.id + ' handed off'); }
+        else { score -= 5; say(p.id + (edge !== p.exit ? ' wrong exit' : ' exited too low')); }
+      }
+    }
+  }
+
+  // separation: <45px and <1000ft = conflict; <10px and <500ft = collision
+  for (const p of planes) p.conflict = false;
+  for (let i = 0; i < planes.length; i++) for (let j = i + 1; j < planes.length; j++) {
+    const a = planes[i], b = planes[j], d = Math.hypot(a.x - b.x, a.y - b.y), da = Math.abs(a.alt - b.alt);
+    if (d < 45 && da < 0.95) { a.conflict = b.conflict = true; score -= dt * 2; }
+    if (d < 10 && da < 0.5) { over = true; say(`COLLISION: ${a.id} / ${b.id}`); }
+  }
+  planes = planes.filter(p => !p.done);
+  if (sel && sel.done) sel = null;
+}
+
+function draw() {
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = '#0c3a20'; g.lineWidth = 1;
+  for (let r = 100; r < 600; r += 100) { g.beginPath(); g.arc(W / 2, H / 2, r, 0, 7); g.stroke(); }
+  // extended centerline + landing gate
+  g.setLineDash([6, 8]); g.strokeStyle = '#2a6';
+  g.beginPath(); g.moveTo(RX - 260, RY); g.lineTo(RX, RY); g.stroke(); g.setLineDash([]);
+  g.fillStyle = 'rgba(40,170,90,.08)';
+  g.beginPath(); g.moveTo(RX - 20, RY - 17); g.lineTo(RX - 260, RY - 101); g.lineTo(RX - 260, RY + 101); g.lineTo(RX - 20, RY + 17); g.fill();
+  g.fillStyle = '#556'; g.fillRect(RX, RY - 5, RL, 10);
+  g.fillStyle = '#ddd'; g.fillText('09', RX + 4, RY + 4); g.fillText('27', RX + RL - 18, RY + 4);
+  g.fillStyle = '#4a8'; g.font = 'bold 16px monospace';
+  g.fillText('N', W / 2 - 5, 18); g.fillText('S', W / 2 - 5, H - 6); g.fillText('W', 6, H / 2); g.fillText('E', W - 16, H / 2);
+  g.font = '12px monospace';
+
+  for (const p of planes) {
+    const col = p.conflict ? '#f44' : p === sel ? '#ff4' : p.arr ? '#7f7' : '#6cf';
+    g.save(); g.translate(p.x, p.y); g.rotate(p.hdg * D);
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, -8); g.lineTo(5, 6); g.lineTo(-5, 6); g.fill();
+    g.restore();
+    if (p.conflict) { g.strokeStyle = '#f44'; g.beginPath(); g.arc(p.x, p.y, 22, 0, 7); g.stroke(); }
+    g.fillStyle = col;
+    const a = Math.round(p.alt), ta = Math.round(p.tgtAlt);
+    g.fillText(p.id + (p.arr ? '' : ' →' + p.exit), p.x + 10, p.y - 8);
+    g.fillText(`${a}${ta !== a ? (ta > a ? '↑' : '↓') + ta : ''} ${p.state === 'final' ? 'FIN' : p.cleared ? 'CLR' : ''}`, p.x + 10, p.y + 5);
+    if (p === sel) {
+      g.strokeStyle = '#ff4'; g.beginPath(); g.arc(p.x, p.y, 14, 0, 7); g.stroke();
+      g.setLineDash([3, 4]); g.beginPath(); g.moveTo(p.x, p.y);
+      g.lineTo(p.x + Math.sin(p.tgtHdg * D) * 60, p.y - Math.cos(p.tgtHdg * D) * 60); g.stroke(); g.setLineDash([]);
+    }
+  }
+
+  g.fillStyle = '#8f8';
+  g.fillText(`SCORE ${Math.round(score)}   LANDED ${landed}   DEPARTED ${departed}   TIME ${t | 0}s`, 10, 16);
+  g.fillText('DEP QUEUE: ' + (deps.map(d => d.id + '→' + d.exit).join('  ') || '—'), 10, H - 10);
+  if (msgT > 0 || over) { g.fillStyle = over ? '#f44' : '#ff4'; g.fillText(msg, W - g.measureText(msg).width - 10, 16); }
+  if (over) {
+    g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#f44'; g.font = 'bold 32px monospace'; g.fillText('GAME OVER', W / 2 - 90, H / 2 - 10);
+    g.font = '14px monospace'; g.fillText(msg + ' — press R', W / 2 - 160, H / 2 + 20); g.font = '12px monospace';
+  }
+}
+
+c.onclick = e => {
+  const r = c.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const hit = planes.find(p => Math.hypot(p.x - x, p.y - y) < 16);
+  if (hit) sel = hit;
+  else if (sel && sel.state === 'fly') { sel.tgtHdg = brg(sel.x, sel.y, x, y); sel.cleared = false; }
+};
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'r') return reset();
+  if (k === 't') return releaseDeparture();
+  if (!sel || sel.state !== 'fly') return;
+  if (k === 'arrowup' || k === 'w') { sel.tgtAlt = Math.min(10, Math.round(sel.tgtAlt) + 1); e.preventDefault(); }
+  if (k === 'arrowdown' || k === 's') { sel.tgtAlt = Math.max(2, Math.round(sel.tgtAlt) - 1); e.preventDefault(); }
+  if (k === 'l') {
+    if (!sel.arr) return say('Departures cannot land');
+    sel.cleared = !sel.cleared; say(sel.id + (sel.cleared ? ' cleared ILS 09' : ' landing clearance cancelled'));
+  }
+});
+
+reset();
+let last = performance.now();
+(function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!over) update(dt);
+  draw();
+  requestAnimationFrame(loop);
+})(last);
+</script>
+</body></html>

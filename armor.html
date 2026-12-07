@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kestrel Flight Armor</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: engineering showcase, a hero suit on a turntable in a dark studio
+   IDEA: the product reveal shot: one object, lit like a car launch
+   PICTURE: the armor itself, full height, orbitable, with poses
+   COLOUR and TYPE: graphite studio, cyan reactor glow as the only accent; Barlow Condensed
+   LAYOUT: model fills the screen; name top-left, pose/paint controls bottom */
+:root{color-scheme:dark;--acc:#5ff0ff}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;color:#eef3f6;font:16px/1.4 "Barlow Condensed",system-ui,sans-serif;
+  background:radial-gradient(120% 90% at 50% 40%,#2b3138 0%,#121519 55%,#08090b 100%)}
+canvas{display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+#top{position:fixed;left:max(3vw,16px);top:max(3vw,16px);pointer-events:none}
+h1{margin:0;font-size:clamp(30px,4.6vw,48px);line-height:1.05;font-weight:700}
+#top p{margin:2px 0 0;opacity:.7;font-size:16px}
+#ctl{position:fixed;left:0;right:0;bottom:max(2.5vw,14px);display:flex;flex-wrap:wrap;justify-content:center;gap:10px 22px;padding:0 14px}
+.grp{display:flex;gap:6px;align-items:center;background:rgba(10,12,15,.6);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-radius:999px;padding:5px}
+.grp span{font-size:14px;opacity:.65;padding:0 6px 0 10px}
+button{font:700 17px "Barlow Condensed",sans-serif;min-height:44px;padding:0 18px;border:0;border-radius:999px;background:transparent;color:inherit;cursor:pointer}
+button[aria-pressed=true]{background:var(--acc);color:#04161a}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#msg{position:fixed;inset:0;display:grid;place-items:center;font-size:20px;pointer-events:none}
+</style></head><body>
+<div id="msg">Machining plates…</div>
+<div id="top"><h1>Kestrel flight armor</h1><p>Original design · drag to orbit, scroll to zoom</p></div>
+<div id="ctl">
+<div class="grp" id="pose"><span>Pose</span><button aria-pressed="true" data-v="stand">Stand</button><button aria-pressed="false" data-v="aim">Repulsor</button><button aria-pressed="false" data-v="fly">Flight</button></div>
+<div class="grp" id="paint"><span>Finish</span><button aria-pressed="true" data-v="0">Graphite</button><button aria-pressed="false" data-v="1">Arctic</button><button aria-pressed="false" data-v="2">Midnight</button></div>
+<div class="grp"><button id="spin" aria-pressed="true">Turntable</button></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+if (!window.THREE || !THREE.OrbitControls) { $('msg').textContent = 'The 3D engine could not load. Check your connection and reload.'; throw 0; }
+const lin = c => new THREE.Color(c).convertSRGBToLinear();
+const V2 = (x, y) => new THREE.Vector2(x, y);
+
+// ---------- renderer & studio ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.3;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(32, 1, .05, 50); cam.position.set(1.6, 1.45, 3.9);
+const controls = new THREE.OrbitControls(cam, renderer.domElement);
+controls.target.set(0, 1.0, 0); controls.enableDamping = true; controls.minDistance = .6; controls.maxDistance = 8;
+controls.maxPolarAngle = Math.PI * .56; controls.autoRotate = true; controls.autoRotateSpeed = .8;
+const resize = () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); };
+addEventListener('resize', resize); resize();
+
+// studio reflections: a dark box with softbox panels, prefiltered into an environment map
+{
+  const env = new THREE.Scene(), pm = new THREE.PMREMGenerator(renderer);
+  env.add(new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20), new THREE.MeshBasicMaterial({ color: lin(0x15171b), side: THREE.BackSide })));
+  const soft = (w, h, x, y, z, k, col = 0xffffff) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: lin(col), side: THREE.DoubleSide })); m.material.color.multiplyScalar(k); m.position.set(x, y, z); m.lookAt(0, 1, 0); env.add(m); };
+  soft(8, 2, 0, 5.8, 0, 3); soft(2, 6, -7, 2, 3, 2.2); soft(2, 6, 7, 2, -2, 1.6, 0xcfe8ff); soft(6, 1, 0, 1, -8, 1.2, 0x9fefff); soft(10, .4, 0, .2, 8, .8);
+  scene.environment = pm.fromScene(env, .04).texture;
+}
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(2.5, 5, 3); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); Object.assign(key.shadow.camera, { left: -1.5, right: 1.5, top: 2.5, bottom: -.5, near: 1, far: 12 }); key.shadow.bias = -.0004; key.shadow.normalBias = .02;
+scene.add(key);
+const rimC = new THREE.DirectionalLight(lin(0x7fe9ff), 1.6); rimC.position.set(-3, 2.5, -3); scene.add(rimC);
+const rimW = new THREE.DirectionalLight(lin(0xffc89a), 1.0); rimW.position.set(3, 1.5, -2.5); scene.add(rimW);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(3, 64).rotateX(-Math.PI / 2), new THREE.ShadowMaterial({ opacity: .55 }));
+floor.receiveShadow = true; scene.add(floor);
+const ring = new THREE.Mesh(new THREE.RingGeometry(.9, .906, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: lin(0x5ff0ff), transparent: true, opacity: .35 }));
+ring.position.y = .002; scene.add(ring);
+
+// ---------- surface detail: panel seams, rivets and brushed grain as a bump map ----------
+const detail = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d');
+  x.fillStyle = '#808080'; x.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 1400; i++) { x.fillStyle = `rgba(${Math.random() < .5 ? '255,255,255' : '0,0,0'},.05)`; x.fillRect(Math.random() * 512, Math.random() * 512, 40 + Math.random() * 120, 1); }
+  x.fillStyle = '#3a3a3a';
+  for (const v of [0, 170, 340]) x.fillRect(0, v, 512, 3);
+  for (const u of [0, 128, 256, 384]) x.fillRect(u, 0, 3, 512);
+  for (let u = 0; u < 512; u += 128) for (const v of [0, 170, 340]) for (let k = 14; k < 128; k += 22) {
+    x.fillStyle = '#5a5a5a'; x.beginPath(); x.arc(u + k, v + 10, 2.6, 0, 7); x.fill(); x.fillStyle = '#b0b0b0'; x.beginPath(); x.arc(u + k - .7, v + 9.3, 1.2, 0, 7); x.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 1); t.anisotropy = 8; return t;
+})();
+const hexTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'); x.fillStyle = '#909090'; x.fillRect(0, 0, 128, 128);
+  x.strokeStyle = '#404040'; x.lineWidth = 2;
+  for (let j = -1; j < 6; j++) for (let i = -1; i < 6; i++) { const cx = i * 27 + (j % 2) * 13.5, cy = j * 23.4; x.beginPath(); for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3 + Math.PI / 6; x.lineTo(cx + 15 * Math.cos(a), cy + 15 * Math.sin(a)); } x.closePath(); x.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(6, 6); return t;
+})();
+
+// ---------- materials ----------
+const M = {
+  armor: new THREE.MeshPhysicalMaterial({ metalness: .8, roughness: .3, clearcoat: .7, clearcoatRoughness: .15, bumpMap: detail, bumpScale: .0025 }),
+  trim: new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .22, bumpMap: detail, bumpScale: .0015 }),
+  accent: new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .28 }),
+  suit: new THREE.MeshStandardMaterial({ color: lin(0x15171b), roughness: .75, metalness: .2, bumpMap: hexTex, bumpScale: .003 }),
+  dark: new THREE.MeshStandardMaterial({ color: lin(0x0b0c0e), roughness: .45, metalness: .6 }),
+  glow: new THREE.MeshBasicMaterial({ color: lin(0x5ff0ff), toneMapped: false })
+};
+M.glow.color.multiplyScalar(1.6);
+const PAINT = [[0x3b4048, 0x9aa4ae, 0xc27a4a], [0xdfe3e8, 0x7d8792, 0x2f9fb8], [0x1b2436, 0xb8c0ca, 0xd9a441]];
+const paint = i => { const [a, t, c] = PAINT[i]; M.armor.color = lin(a); M.trim.color = lin(t); M.accent.color = lin(c); };
+paint(0);
+
+// ---------- geometry helpers ----------
+const allMeshes = [];
+function add(parent, geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) {
+  const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.scale.set(sx, sy, sz);
+  m.castShadow = m.receiveShadow = mat !== M.glow; parent.add(m); allMeshes.push(m); return m;
+}
+const grp = (parent, x = 0, y = 0, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
+// smooth lathe from [y, r] control points (y from top to bottom); phi range lets plates cover only part of a limb
+function lathe(pts, segs = 40, phiStart = 0, phiLen = Math.PI * 2) {
+  const curve = new THREE.SplineCurve(pts.map(([y, r]) => V2(r, y)));
+  return new THREE.LatheGeometry(curve.getPoints(40).map(p => V2(Math.max(p.x, 0.0005), p.y)).reverse(), segs, phiStart, phiLen);
+}
+// rounded polygon shape for beveled plates
+function rshape(pts, r = .01) {
+  const s = new THREE.Shape(), n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p = V2(...pts[i]), a = V2(...pts[(i + n - 1) % n]), b = V2(...pts[(i + 1) % n]);
+    const pa = a.clone().sub(p).setLength(Math.min(r, a.distanceTo(p) / 2)).add(p), pb = b.clone().sub(p).setLength(Math.min(r, b.distanceTo(p) / 2)).add(p);
+    i ? s.lineTo(pa.x, pa.y) : s.moveTo(pa.x, pa.y); s.quadraticCurveTo(p.x, p.y, pb.x, pb.y);
+  }
+  return s;
+}
+const plate = (pts, depth = .012, r = .01, bevel = .004) => new THREE.ExtrudeGeometry(rshape(pts, r), { depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, curveSegments: 6 }).translate(0, 0, -depth / 2);
+const ringG = (r, t = .006) => new THREE.TorusGeometry(r, t, 10, 56).rotateX(Math.PI / 2);
+const glowTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'), g = x.createRadialGradient(64, 64, 0, 64, 64, 64); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.25, 'rgba(120,240,255,.55)'); g.addColorStop(1, 'rgba(0,160,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+const halos = [];
+const halo = (parent, s, x, y, z) => { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false })); sp.scale.setScalar(s); sp.position.set(x, y, z); sp.userData.s = s; parent.add(sp); halos.push(sp); return sp; };
+
+// ---------- skeleton ----------
+// faces +z, character's left is +x. root pivots at the hips so the flight pose rotates around the body's centre.
+const root = grp(scene, 0, 1.01, 0);
+const J = {};
+J.hips = grp(root);
+J.spine = grp(J.hips, 0, .1, 0);
+J.chest = grp(J.spine, 0, .17, 0);
+J.neck = grp(J.chest, 0, .3, 0);
+J.head = grp(J.neck, 0, .05, .005);
+for (const s of [1, -1]) {
+  const k = s > 0 ? 'L' : 'R';
+  J['sh' + k] = grp(J.chest, s * .25, .215, -.005);
+  J['el' + k] = grp(J['sh' + k], 0, -.31, 0);
+  J['wr' + k] = grp(J['el' + k], 0, -.275, 0);
+  J['hip' + k] = grp(J.hips, s * .1, -.08, 0);
+  J['kn' + k] = grp(J['hip' + k], 0, -.45, 0);
+  J['an' + k] = grp(J['kn' + k], 0, -.405, 0);
+}
+
+// ---------- pelvis & abdomen ----------
+add(J.hips, lathe([[.07, .13], [.02, .165], [-.06, .17], [-.12, .1], [-.14, .02]]), M.suit, 0, 0, 0, 0, 0, 0, 1, 1, .74);
+add(J.hips, lathe([[.035, .172], [.005, .176], [-.025, .17]], 48), M.trim, 0, .02, 0, 0, 0, 0, 1, 1, .76);
+add(J.hips, ringG(.172, .004), M.accent, 0, .037, 0, 0, 0, 0, 1, 1, .76);
+add(J.hips, plate([[-.055, .0], [.055, .0], [.04, -.09], [0, -.12], [-.04, -.09]], .014, .012), M.armor, 0, -.01, .135, -.18);
+add(J.hips, plate([[-.03, -.02], [.03, -.02], [.02, -.06], [-.02, -.06]], .006, .006), M.trim, 0, -.012, .148, -.18);
+for (const s of [1, -1]) {
+  add(J.hips, lathe([[.0, .07], [-.06, .085], [-.13, .07]], 32, s > 0 ? .5 : Math.PI + .5, 2.2), M.armor, s * .1, -.02, 0, 0, 0, s * .12, 1.05, 1, 1); // hip skirt plates
+  add(J.hips, plate([[-.04, 0], [.04, 0], [.035, -.1], [-.03, -.11]], .01, .01), M.armor, s * .07, -.02, -.12, .15, Math.PI, 0);
+}
+for (let i = 0; i < 3; i++) {
+  const y = .04 + i * .055, r = .14 + i * .008;
+  add(J.spine, lathe([[0.024, r - .012], [0, r], [-.024, r - .01]], 48), M.armor, 0, y - .05, 0, 0, 0, 0, 1, 1, .74);
+  add(J.spine, ringG(r - .006, .003), M.dark, 0, y - .077, 0, 0, 0, 0, 1, 1, .74);
+}
+add(J.spine, new THREE.CylinderGeometry(.13, .13, .2, 32), M.suit, 0, .04, 0, 0, 0, 0, 1, 1, .72);
+for (const s of [1, -1]) add(J.spine, plate([[-.012, .07], [.012, .07], [.015, -.07], [-.015, -.07]], .01, .006), M.trim, s * .135, .04, 0, 0, s * Math.PI / 2, 0); // side flex ribs
+
+// ---------- chest ----------
+add(J.chest, lathe([[.31, .02], [.29, .1], [.25, .175], [.17, .205], [.08, .2], [0, .155], [-.04, .135]], 56), M.armor, 0, 0, 0, 0, 0, 0, 1.12, 1, .66);
+add(J.chest, ringG(.2, .005), M.dark, 0, .135, 0, 0, 0, 0, 1.13, 1, .67);
+for (const s of [1, -1]) {
+  // pectoral plates, layered with a trim plate over them
+  add(J.chest, plate([[0, .09], [.14, .085], [.17, .03], [.13, -.04], [.03, -.06], [-.01, 0]], .016, .018), M.armor, s * .02, .14, .137, -.08, s * .32, 0, s, 1, 1);
+  add(J.chest, plate([[.02, .075], [.12, .07], [.13, .045], [.03, .04]], .006, .008), M.trim, s * .024, .14, .153, -.08, s * .32, 0, s, 1, 1);
+  add(J.chest, plate([[0, .0], [.05, .0], [.045, -.012], [0, -.012]], .004, .004), M.accent, s * .1, .195, .142, -.1, s * .32, 0, s, 1, 1);
+  // lateral vents
+  for (let k = 0; k < 4; k++) add(J.chest, new THREE.BoxGeometry(.004, .012, .05), M.dark, s * .222, .1 + k * .02, .02, 0, 0, 0);
+  add(J.chest, plate([[-.03, .05], [.03, .05], [.03, -.05], [-.03, -.05]], .008, .008), M.trim, s * .214, .13, .02, 0, s * Math.PI / 2, 0);
+  // trapezius plates toward the shoulders
+  add(J.chest, plate([[-.02, .02], [.1, .0], [.1, -.03], [-.02, -.02]], .01, .01), M.armor, s * .1, .285, 0, -Math.PI / 2 + .25, 0, 0, s, 1, 1);
+}
+// hexagonal core: bezel, emitter, halo
+add(J.chest, new THREE.CylinderGeometry(.052, .056, .022, 6).rotateX(Math.PI / 2).rotateZ(Math.PI / 6), M.trim, 0, .13, .15);
+add(J.chest, new THREE.CylinderGeometry(.044, .044, .01, 6).rotateX(Math.PI / 2).rotateZ(Math.PI / 6), M.dark, 0, .13, .16);
+add(J.chest, new THREE.CylinderGeometry(.034, .034, .012, 6).rotateX(Math.PI / 2).rotateZ(Math.PI / 6), M.glow, 0, .13, .161);
+for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3; add(J.chest, new THREE.BoxGeometry(.004, .03, .006), M.dark, Math.cos(a) * .022, .13 + Math.sin(a) * .022, .168, 0, 0, a + Math.PI / 2); }
+halo(J.chest, .3, 0, .13, .18);
+// back: flight pack with twin bell nozzles and fins
+const pack = grp(J.chest, 0, .13, -.12);
+add(pack, plate([[-.13, .12], [.13, .12], [.15, -.06], [.09, -.14], [-.09, -.14], [-.15, -.06]], .07, .03, .008), M.armor, 0, 0, -.02);
+add(pack, plate([[-.1, .09], [.1, .09], [.11, -.04], [-.11, -.04]], .01, .015), M.trim, 0, 0, -.062);
+for (let k = 0; k < 5; k++) add(pack, new THREE.BoxGeometry(.16, .005, .01), M.dark, 0, .06 - k * .02, -.07);
+const jets = [];
+for (const s of [1, -1]) {
+  const n = grp(pack, s * .075, -.13, -.03);
+  add(n, lathe([[.02, .028], [0, .032], [-.05, .038], [-.09, .05]], 32), M.trim);
+  add(n, ringG(.05, .005), M.accent, 0, -.09, 0);
+  add(n, new THREE.CylinderGeometry(.04, .04, .004, 24), M.glow, 0, -.06, 0);
+  jets.push({ n, h: halo(n, .22, 0, -.1, 0) });
+  add(pack, plate([[0, 0], [.05, .02], [.06, -.08], [.0, -.06]], .005, .004), M.armor, s * .15, .02, -.03, 0, s * Math.PI / 2, 0); // fins
+}
+// neck & gorget
+add(J.neck, new THREE.CylinderGeometry(.05, .058, .08, 24), M.suit, 0, .02, 0);
+for (let k = 0; k < 3; k++) add(J.neck, ringG(.06 - k * .004, .006), k === 1 ? M.trim : M.armor, 0, -.005 + k * .02, 0, 0, 0, 0, 1.05, 1, .95);
+
+// ---------- helmet: wraparound visor band, layered face and brow plates, crest ----------
+const H = J.head;
+add(H, lathe([[.25, .002], [.235, .06], [.19, .108], [.13, .12], [.07, .113], [.02, .098], [-.02, .075], [-.04, .05]], 56), M.armor, 0, 0, 0, 0, 0, 0, .9, 1, 1.05);
+add(H, lathe([[.145, .1248], [.115, .1268]], 56, -1.25, 2.5), M.glow, 0, 0, 0, 0, 0, 0, .9, 1, 1.05);           // visor band
+add(H, lathe([[.155, .1282], [.142, .1288]], 56, -1.3, 2.6), M.dark, 0, 0, 0, 0, 0, 0, .9, 1, 1.05);           // visor upper lip
+add(H, lathe([[.118, .1288], [.106, .1278]], 56, -1.3, 2.6), M.dark, 0, 0, 0, 0, 0, 0, .9, 1, 1.05);           // visor lower lip
+add(H, lathe([[.215, .085], [.19, .118], [.158, .1295]], 48, -1.1, 2.2), M.trim, 0, 0, 0, 0, 0, 0, .9, 1, 1.05); // brow plate
+add(H, lathe([[.105, .128], [.06, .122], [.01, .104], [-.03, .08]], 48, -.9, 1.8), M.trim, 0, 0, 0, 0, 0, 0, .9, 1, 1.07); // face plate
+for (let k = 0; k < 4; k++) for (const s of [1, -1]) add(H, new THREE.BoxGeometry(.016, .004, .01), M.dark, s * (.035 + k * .006), .03 - k * .012, .118 - k * .006, -.4, s * .45, 0); // jaw vents
+for (const s of [1, -1]) {
+  add(H, new THREE.CylinderGeometry(.036, .04, .02, 28).rotateZ(Math.PI / 2), M.trim, s * .108, .1, -.005);
+  add(H, ringG(.03, .004).rotateZ(Math.PI / 2), M.accent, s * .119, .1, -.005);
+  add(H, new THREE.CylinderGeometry(.012, .012, .006, 6).rotateZ(Math.PI / 2), M.glow, s * .12, .1, -.005);
+}
+add(H, plate([[-.16, 0], [.12, 0], [.1, .012], [-.12, .018]], .012, .006), M.trim, 0, .222, -.01, 0, Math.PI / 2, -.1); // crest
+add(H, lathe([[.05, .1], [0, .112], [-.04, .09]], 32, Math.PI - .9, 1.8), M.armor, 0, .03, 0, 0, 0, 0, .95, 1, 1.05);   // nape guard
+
+// ---------- arms ----------
+const fingers = [];
+function arm(s) {
+  const k = s > 0 ? 'L' : 'R', S = J['sh' + k], E = J['el' + k], W = J['wr' + k];
+  // pauldron: three overlapping shells and a thruster vent
+  add(S, new THREE.SphereGeometry(.105, 40, 20, 0, Math.PI * 2, 0, Math.PI * .5), M.armor, 0, .0, 0, 0, 0, s * .2, 1.05, .85, 1.05);
+  add(S, new THREE.SphereGeometry(.112, 40, 8, 0, Math.PI * 2, Math.PI * .44, Math.PI * .12), M.armor, 0, .0, 0, 0, 0, s * .25, 1.05, 1, 1.05);
+  add(S, new THREE.SphereGeometry(.118, 40, 8, 0, Math.PI * 2, Math.PI * .54, Math.PI * .1), M.trim, 0, .0, 0, 0, 0, s * .3, 1.05, 1, 1.05);
+  add(S, ringG(.1, .004), M.accent, 0, .012, 0, 0, 0, s * .2, 1.05, 1, 1.05);
+  for (let i = 0; i < 3; i++) add(S, new THREE.BoxGeometry(.05, .004, .008), M.dark, s * .03, .085, -.02 + i * .02, 0, 0, s * -.3);
+  add(S, new THREE.SphereGeometry(.07, 24, 16), M.suit, 0, -.02, 0);
+  // upper arm
+  add(S, lathe([[-.05, .055], [-.1, .066], [-.2, .064], [-.28, .056]]), M.armor, 0, 0, 0, 0, 0, 0, 1, 1, .95);
+  add(S, ringG(.064, .004), M.dark, 0, -.16, 0);
+  add(S, lathe([[-.1, .07], [-.2, .07]], 24, s > 0 ? Math.PI * .25 : Math.PI * 1.25, Math.PI * .5), M.trim, 0, 0, 0, 0, 0, 0, 1, 1, .95); // outer bicep plate
+  add(S, ringG(.057, .005), M.accent, 0, -.282, 0);
+  // elbow
+  add(E, new THREE.SphereGeometry(.05, 24, 16), M.suit);
+  add(E, new THREE.SphereGeometry(.058, 24, 12, 0, Math.PI * 2, 0, Math.PI * .45).rotateX(-Math.PI / 2), M.trim, 0, 0, -.012, 0, 0, 0, 1, 1, .9);
+  // forearm with flared gauntlet
+  add(E, lathe([[-.03, .05], [-.08, .062], [-.17, .058], [-.22, .052], [-.255, .06]]), M.armor, 0, 0, 0, 0, 0, 0, 1, 1, .92);
+  add(E, lathe([[-.2, .064], [-.24, .068], [-.262, .062]], 40), M.trim, 0, 0, 0, 0, 0, 0, 1, 1, .92);
+  add(E, lathe([[-.06, .066], [-.17, .062]], 20, s > 0 ? Math.PI * .35 : Math.PI * 1.15, Math.PI * .5), M.trim, 0, 0, 0, 0, 0, 0, 1, 1, .92);
+  for (let i = 0; i < 3; i++) add(E, new THREE.BoxGeometry(.004, .03, .012), M.dark, s * .062, -.09 - i * .025, 0);
+  add(E, new THREE.BoxGeometry(.004, .05, .012), M.glow, -s * .057, -.13, .01); // inner-forearm status strip
+  // hand: palm faces the body (-s x), fingers hang down
+  add(W, new THREE.SphereGeometry(.032, 20, 14), M.suit, 0, -.01, 0);
+  add(W, plate([[-.045, .0], [.045, .0], [.04, -.085], [-.04, -.085]], .022, .012, .005), M.suit, 0, -.025, 0, 0, Math.PI / 2, 0);
+  add(W, plate([[-.04, -.005], [.04, -.005], [.035, -.07], [-.035, -.07]], .006, .01), M.armor, s * .016, -.03, 0, 0, Math.PI / 2, 0);           // back-of-hand plate
+  add(W, new THREE.CylinderGeometry(.016, .016, .004, 24).rotateZ(Math.PI / 2), M.glow, -s * .0145, -.065, 0);                              // palm emitter
+  add(W, ringG(.02, .003).rotateZ(Math.PI / 2), M.trim, -s * .0145, -.065, 0);
+  const palmHalo = halo(W, .08, -s * .03, -.065, 0);
+  const fl = [];
+  [[.034, 1], [.012, 1.06], [-.01, 1], [-.03, .85]].forEach(([z, L]) => {
+    let p = grp(W, 0, -.108, z); const f = [p];
+    [.034, .026, .02].forEach((len, j) => {
+      add(p, new THREE.CylinderGeometry(.0105, .0115, len * L, 10).translate(0, -len * L / 2, 0), j ? M.suit : M.trim);
+      add(p, new THREE.BoxGeometry(.006, len * L * .8, .016).translate(s * .009, -len * L / 2, 0), M.armor);
+      if (j < 2) { p = grp(p, 0, -len * L, 0); f.push(p); }
+    });
+    fl.push(f);
+  });
+  const th = grp(W, -s * .012, -.04, .04); th.rotation.set(-.6, 0, s * .2);
+  let p = th; const tf = [th];
+  [.03, .026].forEach((len, j) => { add(p, new THREE.CylinderGeometry(.012, .012, len, 10).translate(0, -len / 2, 0), j ? M.suit : M.trim); if (!j) { p = grp(p, 0, -len, 0); tf.push(p); } });
+  fingers.push({ s, fl, tf, palmHalo });
+}
+arm(1); arm(-1);
+
+// ---------- legs ----------
+const heels = [];
+function leg(s) {
+  const k = s > 0 ? 'L' : 'R', Hp = J['hip' + k], K = J['kn' + k], A = J['an' + k];
+  add(Hp, new THREE.SphereGeometry(.075, 24, 16), M.suit);
+  add(Hp, lathe([[-.02, .08], [-.12, .09], [-.3, .078], [-.42, .062]]), M.armor, 0, 0, 0, 0, 0, 0, 1, 1, .92);
+  add(Hp, lathe([[-.06, .094], [-.28, .084]], 24, s > 0 ? Math.PI * .3 : Math.PI * 1.2, Math.PI * .5), M.trim, 0, 0, 0, 0, 0, 0, 1, 1, .92);        // outer thigh plate
+  add(Hp, lathe([[-.08, .094], [-.3, .082]], 20, -.45, .9), M.armor, 0, 0, 0, 0, 0, 0, 1, 1, .95);                                                    // front thigh plate
+  add(Hp, ringG(.086, .004), M.dark, 0, -.2, 0, 0, 0, 0, 1, 1, .92);
+  add(Hp, ringG(.064, .005), M.accent, 0, -.415, 0);
+  for (let i = 0; i < 3; i++) add(Hp, new THREE.BoxGeometry(.004, .03, .014), M.dark, s * .085, -.12 - i * .03, -.01);
+  // knee
+  add(K, new THREE.SphereGeometry(.058, 24, 16), M.suit);
+  add(K, new THREE.SphereGeometry(.064, 28, 14, 0, Math.PI * 2, 0, Math.PI * .45).rotateX(Math.PI / 2), M.trim, 0, .005, .012, 0, 0, 0, .95, 1.1, 1);
+  add(K, plate([[-.022, .03], [.022, .03], [.03, -.02], [0, -.04], [-.03, -.02]], .008, .008), M.armor, 0, 0, .072, -.1);
+  // shin with calf and front guard
+  add(K, lathe([[-.03, .058], [-.1, .07], [-.2, .064], [-.33, .05], [-.39, .055]]), M.armor, 0, 0, 0, 0, 0, 0, 1, 1, .95);
+  add(K, lathe([[-.05, .072], [-.33, .056]], 24, -.55, 1.1), M.trim, 0, 0, 0, 0, 0, 0, 1, 1, 1.02);
+  add(K, lathe([[-.08, .075], [-.24, .068]], 24, Math.PI - .6, 1.2), M.armor, 0, 0, 0, 0, 0, 0, 1, 1, .98);
+  add(K, ringG(.06, .004), M.dark, 0, -.16, 0, 0, 0, 0, 1, 1, .95);
+  add(K, new THREE.BoxGeometry(.003, .06, .01), M.glow, s * .066, -.2, .01);
+  // boot: side-profile extrusion, sole, toe cap, ankle cuff, heel thruster
+  add(A, new THREE.SphereGeometry(.045, 20, 14), M.suit);
+  add(A, lathe([[.02, .058], [-.02, .062], [-.05, .058]], 32), M.trim, 0, 0, 0, 0, 0, 0, 1, 1, 1.05);
+  const foot = rshape([[-.065, -.075], [.16, -.075], [.185, -.06], [.17, -.03], [.07, -.01], [.02, .03], [-.065, .03]], .015);
+  add(A, new THREE.ExtrudeGeometry(foot, { depth: .09, bevelEnabled: true, bevelThickness: .006, bevelSize: .006, bevelSegments: 3, curveSegments: 6 }).rotateY(-Math.PI / 2).translate(.045, 0, 0), M.armor);
+  add(A, new THREE.BoxGeometry(.105, .016, .25), M.dark, 0, -.083, .055);
+  add(A, plate([[-.045, .02], [.045, .02], [.04, -.03], [-.04, -.03]], .01, .012), M.trim, 0, -.045, .17, -.5);
+  const n = grp(A, 0, -.06, -.06);
+  add(n, lathe([[.0, .022], [-.025, .026]], 20), M.trim);
+  add(n, new THREE.CylinderGeometry(.018, .018, .004, 20), M.glow, 0, -.024, 0);
+  heels.push({ n, h: halo(n, .12, 0, -.035, 0) });
+}
+leg(1); leg(-1);
+
+// ---------- thruster flames ----------
+const flameMat = new THREE.ShaderMaterial({
+  uniforms: { uT: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+  vertexShader: 'varying float vY;void main(){vY=-position.y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `uniform float uT;varying float vY;void main(){float f=.8+.2*sin(uT*60.+vY*40.);float a=pow(1.-clamp(vY,0.,1.),2.)*f;
+    gl_FragColor=vec4(mix(vec3(.4,.9,1.),vec3(1.),pow(1.-vY,6.))*a,1.);}`
+});
+const flameGeo = new THREE.ConeGeometry(.5, 1, 20, 1, true).rotateX(Math.PI).translate(0, -.5, 0);
+const flames = [...jets.map(j => [j, .07, .5]), ...heels.map(j => [j, .035, .3])].map(([j, w, l]) => { const m = new THREE.Mesh(flameGeo, flameMat); m.userData = { w, l }; j.n.add(m); m.position.y = j === heels[0] || j === heels[1] ? -.026 : -.095; return m; });
+
+// ---------- poses ----------
+const P = {
+  stand: { lift: 0, pitch: 0, thrust: 0, curl: .55, spine: [0, 0, 0], chest: [0, 0, 0], head: [0, 0, 0], neck: [0, 0, 0],
+    shL: [.04, 0, .12], shR: [.04, 0, -.12], elL: [-.18, 0, 0], elR: [-.18, 0, 0], wrL: [0, 0, 0], wrR: [0, 0, 0],
+    hipL: [0, 0, .05], hipR: [0, 0, -.05], knL: [.02, 0, 0], knR: [.02, 0, 0], anL: [-.02, 0, -.05], anR: [-.02, 0, .05] },
+  aim: { lift: .35, pitch: 0, thrust: .45, curl: .08, spine: [0, -.15, 0], chest: [0, -.2, 0], head: [0, .35, 0], neck: [0, 0, 0],
+    shL: [.1, 0, .35], shR: [-1.55, -.15, -.12], elL: [-.35, 0, 0], elR: [0, 0, 0], wrL: [0, 0, .2], wrR: [-1.35, 0, 0],
+    hipL: [-.15, 0, .1], hipR: [.12, 0, -.06], knL: [.35, 0, 0], knR: [.1, 0, 0], anL: [.45, 0, 0], anR: [.35, 0, 0] },
+  fly: { lift: .55, pitch: 1.32, thrust: 1, curl: .4, spine: [.05, 0, 0], chest: [.05, 0, 0], head: [-.8, 0, 0], neck: [-.35, 0, 0],
+    shL: [.25, 0, .16], shR: [.25, 0, -.16], elL: [-.08, 0, 0], elR: [-.08, 0, 0], wrL: [.25, 0, 0], wrR: [.25, 0, 0],
+    hipL: [.05, 0, .02], hipR: [.05, 0, -.02], knL: [.08, 0, 0], knR: [.06, 0, 0], anL: [.75, 0, 0], anR: [.75, 0, 0] }
+};
+const cur = JSON.parse(JSON.stringify(P.stand)); let target = P.stand;
+const lerp = (a, b, k) => a + (b - a) * k;
+
+// ---------- UI ----------
+const choose = (id, fn) => $(id).addEventListener('click', e => {
+  const b = e.target.closest('button[data-v]'); if (!b) return;
+  $(id).querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); fn(b.dataset.v);
+});
+choose('pose', v => target = P[v]);
+choose('paint', v => paint(+v));
+$('spin').onclick = e => { controls.autoRotate = !controls.autoRotate; e.currentTarget.setAttribute('aria-pressed', controls.autoRotate); };
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) { controls.autoRotate = false; $('spin').setAttribute('aria-pressed', false); }
+$('msg').remove();
+
+// ---------- loop ----------
+let last = performance.now();
+renderer.setAnimationLoop(now => {
+  const t = now / 1000, dt = Math.min(.05, (now - last) / 1000), k = 1 - Math.exp(-3.5 * dt); last = now;
+  for (const key in target) {
+    if (Array.isArray(target[key])) cur[key] = cur[key].map((v, i) => lerp(v, target[key][i], k)); else cur[key] = lerp(cur[key], target[key], k);
+  }
+  const breathe = Math.sin(t * 1.6) * .012, bob = Math.sin(t * 2.2) * .02 * Math.min(1, cur.lift * 3);
+  root.position.y = 1.01 + cur.lift + bob; root.rotation.x = cur.pitch;
+  const set = (j, r, extra = 0) => J[j].rotation.set(r[0] + extra, r[1], r[2]);
+  set('spine', cur.spine); set('chest', cur.chest, -breathe); set('neck', cur.neck); set('head', cur.head, breathe * .5);
+  for (const n of ['shL', 'shR', 'elL', 'elR', 'wrL', 'wrR', 'hipL', 'hipR', 'knL', 'knR', 'anL', 'anR']) set(n, cur[n]);
+  J.shL.rotation.z += Math.sin(t * 1.6) * .01; J.shR.rotation.z -= Math.sin(t * 1.6) * .01;
+  for (const { s, fl, tf, palmHalo } of fingers) {
+    fl.forEach((f, i) => f.forEach((p, j) => p.rotation.z = -s * cur.curl * (j ? 1.2 : .8) * (1 + i * .08)));
+    tf[1].rotation.z = -s * cur.curl * .8;
+    palmHalo.scale.setScalar(.08 + .2 * cur.thrust * (1 - cur.curl));
+  }
+  const th = cur.thrust, flick = .9 + .1 * Math.sin(t * 47) * Math.sin(t * 31);
+  flames.forEach(f => { f.visible = th > .02; f.scale.set(f.userData.w * (.6 + .4 * th), f.userData.l * th * flick, f.userData.w * (.6 + .4 * th)); });
+  [...jets, ...heels].forEach(j => j.h.scale.setScalar(j.h.userData.s * (.5 + th * 1.3) * flick));
+  flameMat.uniforms.uT.value = t;
+  ring.material.opacity = .2 + .2 * th;
+  controls.target.y += ((cur.pitch > .5 ? 1.35 : 1.0 + cur.lift * .5) - controls.target.y) * k;
+  controls.update();
+  renderer.render(scene, cam);
+});
+}
+</script>
+</body></html>

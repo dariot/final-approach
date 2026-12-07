@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fly Over Manhattan</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a joyride, cinematic, dusk over the city
+   IDEA: a flyer's heads-up display over a living skyline
+   PICTURE: the full-bleed 3D city itself, sunset over the Hudson
+   COLOUR and TYPE: violet dusk, sodium-amber windows, coral sunset accent; Barlow Condensed
+   LAYOUT: canvas fills the screen, slim HUD in corners, start card bottom-left */
+:root{color-scheme:dark;--ink:#f6eefc;--acc:#ff9a72;--panel:rgba(22,14,40,.74)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#1a1330;color:var(--ink);font:17px/1.4 "Barlow Condensed",system-ui,sans-serif}
+canvas{display:block;touch-action:none;outline:none}
+#hud{position:fixed;inset:0;pointer-events:none;padding:18px 22px;text-shadow:0 1px 6px rgba(0,0,0,.6)}
+#place{font-size:clamp(26px,4vw,40px);font-weight:700;line-height:1.05;transition:opacity .4s}
+#sub{font-size:15px;opacity:.75}
+#gauges{position:absolute;right:22px;bottom:18px;display:flex;gap:26px;text-align:right}
+#gauges b{display:block;font-size:clamp(28px,4vw,40px);line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
+#gauges span{font-size:14px;opacity:.75}
+#boost{color:var(--acc)}
+#start{position:fixed;left:max(4vw,16px);bottom:max(4vw,16px);width:min(440px,calc(100vw - 32px));background:var(--panel);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:16px;padding:24px 26px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+#start h1{margin:0 0 4px;font-size:clamp(34px,6vw,50px);line-height:1.05;font-weight:700}
+#start p{margin:0 0 16px;opacity:.85}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0 0 20px;font-size:16px}
+dt{color:var(--acc);font-weight:700;white-space:nowrap}dd{margin:0}
+button{font:700 20px "Barlow Condensed",sans-serif;min-height:48px;padding:0 28px;border:0;border-radius:999px;background:var(--acc);color:#2a1020;cursor:pointer}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button:disabled{opacity:.5;cursor:wait}
+.hide{display:none!important}
+@media(max-width:600px){#gauges{gap:16px}#start{padding:18px}dl{font-size:15px}}
+</style></head><body>
+<div id="hud"><div id="place">New York Harbor</div><div id="sub">Manhattan at dusk</div>
+<div id="gauges"><div><b id="spd">0</b><span>km/h</span></div><div><b id="alt">0</b><span>altitude m</span></div></div></div>
+<div id="start">
+<h1>Fly over Manhattan</h1>
+<p id="msg">Building the city…</p>
+<dl>
+<dt>Mouse / finger</dt><dd>Point where you want to go</dd>
+<dt>Hold click / W</dt><dd>Fly forward; let go to hover</dd>
+<dt>Shift</dt><dd>Boost to full speed</dd>
+<dt>Arrows / A D</dt><dd>Steer with keys</dd>
+<dt>Space / C</dt><dd>Rise / sink</dd>
+<dt>V · Esc</dt><dd>Change camera · pause</dd>
+</dl>
+<button id="go" disabled>Take off</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+if (!window.THREE) { $('msg').textContent = 'The 3D engine could not load. Check your connection and reload.'; throw 0; }
+
+// ---------- world shape (t = metres north of the Battery, z = -t) ----------
+let seed = 11;
+const R = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const sm = x => (x = clamp(x, 0, 1), x * x * (3 - 2 * x));
+const cx = t => 250 * Math.sin(t / 6000);
+const hw = t => t < 0 ? 0 : t < 2000 ? 350 + 950 * sm(t / 2000) : t < 14000 ? 1300 + 180 * Math.sin(t / 2300) : Math.max(0, 1265 - (t - 14000) * 0.25);
+const inIsland = (x, t) => t >= 0 && t <= 17000 && Math.abs(x - cx(t)) < hw(t) - 15;
+const PARK = [8200, 12200, 420];
+const inPark = (x, t) => t > PARK[0] && t < PARK[1] && Math.abs(x - cx(t)) < PARK[2];
+const shoreL = t => cx(t) - Math.max(hw(t), 800) - 1100, shoreR = t => cx(t) + Math.max(hw(t), 800) + 650;
+const AVE = 260, STR = 80;
+
+// height grid for collisions (6 m cells)
+const GC = 6, GX0 = -6000, GZ0 = -19000, GW = 2000, GH = 3300, grid = new Uint16Array(GW * GH);
+const hAt = (x, z) => { const i = Math.floor((x - GX0) / GC), j = Math.floor((z - GZ0) / GC); return i < 0 || j < 0 || i >= GW || j >= GH ? 0 : grid[j * GW + i]; };
+function stamp(x, z, w, d, h) {
+  const i0 = Math.max(0, Math.ceil((x - w / 2 - GX0) / GC - .5)), i1 = Math.min(GW - 1, Math.floor((x + w / 2 - GX0) / GC - .5));
+  const j0 = Math.max(0, Math.ceil((z - d / 2 - GZ0) / GC - .5)), j1 = Math.min(GH - 1, Math.floor((z + d / 2 - GZ0) / GC - .5));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) grid[j * GW + i] = Math.max(grid[j * GW + i], Math.ceil(h));
+}
+
+// ---------- buildings ----------
+const boxes = [];
+const PAL = ['#8d8898', '#726c7c', '#a89d8e', '#5f6d80', '#7d6b62', '#516076', '#9ea6b0', '#b3a58f'].map(c => new THREE.Color(c));
+const add = (x, z, w, d, h, c) => { boxes.push([x, z, w, d, h, c]); stamp(x, z, w, d, h); };
+const LANDMARKS = [[-115, -6350], [-200, -650]];
+const reserved = (x, z) => LANDMARKS.some(([lx, lz]) => Math.abs(x - lx) < 70 && Math.abs(z - lz) < 70);
+
+function tower(x, z, w, d, h) {
+  const c = PAL[Math.floor(R() * PAL.length)];
+  if (h > 95 && R() < .65) { add(x, z, w, d, h * (.35 + R() * .2), c); add(x, z, w * .68, d * .78, h, c); }
+  else add(x, z, w, d, h, c);
+}
+for (let a = -8; a < 8; a++) for (let s = -218; s < 2; s++) {
+  const bx0 = a * AVE + 30, bx1 = (a + 1) * AVE, bz0 = s * STR + 18, bz1 = (s + 1) * STR, t = -(bz0 + bz1) / 2;
+  if (t < 0 || t > 17000) continue;
+  const tall = 230 * Math.exp(-(((t - 650) / 650) ** 2)) + 210 * Math.exp(-(((t - 6400) / 1300) ** 2));
+  const cuts = [bx0]; const n = 2 + Math.floor(R() * 3);
+  for (let i = 1; i < n; i++) cuts.push(bx0 + (bx1 - bx0) * (i + (R() - .5) * .5) / n);
+  cuts.push(bx1);
+  const rows = R() < .5 ? [[bz0, bz1]] : [[bz0, (bz0 + bz1) / 2], [(bz0 + bz1) / 2, bz1]];
+  for (let i = 0; i < n; i++) for (const [z0, z1] of rows) {
+    const x0 = cuts[i], x1 = cuts[i + 1], x = (x0 + x1) / 2, z = (z0 + z1) / 2;
+    if (!inIsland(x0, t) || !inIsland(x1, t) || inPark(x0, t) || inPark(x1, t) || reserved(x, z)) continue;
+    const edge = clamp((hw(t) - Math.abs(x - cx(t))) / 350, .45, 1);
+    const h = (10 + R() * 18 + (t > 7500 ? 14 : 0) + tall * R() ** 2 * 1.45) * edge;
+    tower(x, z, x1 - x0 - 3, z1 - z0 - 3, h);
+  }
+}
+// across the rivers: New Jersey, Brooklyn, Queens
+for (let i = 0; i < 4200; i++) {
+  const left = i % 2 === 0, t = left ? -600 + R() * 18000 : -1800 + R() * 19500;
+  const x = left ? shoreL(t) - 60 - R() ** 1.5 * 2600 : shoreR(t) + 60 + R() ** 1.5 * 2600;
+  const cluster = (left && t < 1800 && Math.abs(x - shoreL(t)) < 700) || (!left && t > 5800 && t < 7600 && Math.abs(x - shoreR(t)) < 600);
+  const w = 18 + R() * 34;
+  tower(x, -t, w, w * (.6 + R() * .8), cluster ? 30 + R() ** 2 * 170 : 7 + R() * 26);
+}
+
+// ---------- three.js setup ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0xa8728c, 0.000105);
+const cam = new THREE.PerspectiveCamera(70, 1, 0.3, 45000);
+const resize = () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); };
+addEventListener('resize', resize); resize();
+
+const sun = new THREE.Vector3(-1, .16, .35).normalize();
+scene.add(new THREE.HemisphereLight(0x9a8fe0, 0x40283a, .62));
+const dl = new THREE.DirectionalLight(0xffb27a, .95); dl.position.copy(sun); scene.add(dl);
+
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(30000, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, uniforms: { sun: { value: sun } },
+  vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `uniform vec3 sun;varying vec3 d;void main(){float y=max(d.y,0.);
+    vec3 c=mix(vec3(1.,.56,.38),vec3(.45,.33,.62),smoothstep(0.,.22,y));c=mix(c,vec3(.07,.08,.2),smoothstep(.22,.85,y));
+    float s=max(dot(d,sun),0.);c+=vec3(1.,.55,.3)*pow(s,6.)*.55+vec3(1.,.9,.7)*pow(s,1200.)*2.;
+    if(d.y<0.)c=vec3(.66,.45,.55);gl_FragColor=vec4(c,1.);}`
+})));
+const sky = scene.children[scene.children.length - 1];
+
+// shared shader patch: world position + per-material emissive tricks
+const U = { value: 0 };
+function patch(mat, frag) {
+  mat.onBeforeCompile = s => {
+    s.uniforms.uT = U;
+    s.vertexShader = 'varying vec3 vWP;varying vec3 vNrm;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vec4 w4=vec4(transformed,1.);
+      #ifdef USE_INSTANCING
+      w4=instanceMatrix*w4;
+      #endif
+      vWP=(modelMatrix*w4).xyz;vNrm=normal;`);
+    s.fragmentShader = `varying vec3 vWP;varying vec3 vNrm;uniform float uT;
+      float hs(vec3 p){return fract(sin(dot(p,vec3(12.9898,78.233,37.719)))*43758.5453);}\n` +
+      s.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + frag);
+  };
+  return mat;
+}
+const WINDOWS = `if(abs(vNrm.y)<.5){
+  bool fx=abs(vNrm.x)>.5;
+  vec2 g=vec2((fx?vWP.z:vWP.x)/3.4,vWP.y/3.8),c=floor(g),f=fract(g);
+  float win=step(.15,f.x)*step(f.x,.85)*step(.22,f.y)*step(f.y,.82)*step(1.,c.y);
+  float k=floor((fx?vWP.x:vWP.z)*.37+.31),r=hs(vec3(c,k)),r2=hs(vec3(c.yx,k+3.));
+  float lit=win*step(.6,r),fade=smoothstep(.25,.9,length(fwidth(g)));
+  lit=mix(lit,.15,fade);win=mix(win,.45,fade);
+  diffuseColor.rgb*=1.-.45*win;
+  totalEmissiveRadiance+=lit*mix(vec3(1.,.72,.38),vec3(.8,.9,1.),step(.75,r2))*.9;
+} else diffuseColor.rgb*=.72;`;
+const STREETS = `{vec2 p=vWP.xz;float ax=mod(p.x,${AVE}.),sz=mod(p.y,${STR}.);
+  float ave=step(ax,30.),road=max(ave,step(sz,18.));
+  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.07,.07,.09),road);
+  float dir=ax<15.?1.:-1.,fw=fwidth(p.y);
+  float car=ave*step(.92,fract((p.y+uT*16.*dir)/23.))*step(abs(abs(ax-15.)-6.5),1.3)*(1.-smoothstep(.6,2.5,fw));
+  totalEmissiveRadiance+=vec3(1.,.66,.32)*road*.13+car*(dir>0.?vec3(1.,.95,.8):vec3(1.,.18,.1))*1.3;}`;
+
+const bmat = patch(new THREE.MeshLambertMaterial({ color: 0xffffff }), WINDOWS);
+const bgeo = new THREE.BoxGeometry(1, 1, 1).translate(0, .5, 0);
+const city = new THREE.InstancedMesh(bgeo, bmat, boxes.length);
+const m4 = new THREE.Matrix4(), q0 = new THREE.Quaternion(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+boxes.forEach(([x, z, w, d, h, c], i) => { city.setMatrixAt(i, m4.compose(v1.set(x, 0, z), q0, v2.set(w, h, d))); city.setColorAt(i, c); });
+scene.add(city);
+
+// ground: island + far shores, water, park
+const gmat = patch(new THREE.MeshLambertMaterial({ color: 0x3d3a46 }), STREETS);
+const flat = (pts, mat, y) => { const g = new THREE.ShapeGeometry(new THREE.Shape(pts.map(([x, t]) => new THREE.Vector2(x, t)))).rotateX(-Math.PI / 2); const m = new THREE.Mesh(g, mat); m.position.y = y; scene.add(m); return m; };
+const ts = []; for (let t = 0; t <= 17000; t += 200) ts.push(t);
+flat([[0, -260], ...ts.map(t => [cx(t) + hw(t), t]), [cx(17000), 17350], ...ts.slice().reverse().map(t => [cx(t) - hw(t), t])], gmat, 0);
+const span = []; for (let t = -2200; t <= 19000; t += 300) span.push(t);
+flat([...span.map(t => [shoreL(t), t]), [-14000, 19000], [-14000, -2200]], gmat, 0);
+flat([...span.map(t => [shoreR(t), t]), [14000, 19000], [14000, -2200]], gmat, 0);
+const water = new THREE.Mesh(new THREE.PlaneGeometry(90000, 90000).rotateX(-Math.PI / 2), new THREE.MeshPhongMaterial({ color: 0x1b2340, specular: 0xffa070, shininess: 70 }));
+water.position.y = -1.5; scene.add(water);
+const pc = cx((PARK[0] + PARK[1]) / 2), pz = -(PARK[0] + PARK[1]) / 2;
+const park = new THREE.Mesh(new THREE.PlaneGeometry(PARK[2] * 2, PARK[1] - PARK[0]).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x34502f }));
+park.position.set(pc, .2, pz); scene.add(park);
+const lake = new THREE.Mesh(new THREE.CircleGeometry(1, 40).rotateX(-Math.PI / 2), water.material);
+lake.scale.set(230, 1, 170); lake.position.set(pc + 40, .4, -10700); scene.add(lake);
+const trees = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: 0x3f6a34 }), 2600);
+for (let i = 0; i < 2600; i++) {
+  let x, z; do { x = pc + (R() * 2 - 1) * (PARK[2] - 12); z = pz + (R() - .5) * (PARK[1] - PARK[0] - 30); } while (((x - pc - 40) / 240) ** 2 + ((z + 10700) / 180) ** 2 < 1);
+  const s = 5 + R() * 5; trees.setMatrixAt(i, m4.compose(v1.set(x, s * .8, z), q0, v2.set(s, s * 1.2, s)));
+  trees.setColorAt(i, new THREE.Color().setHSL(.25 + R() * .08, .35, .2 + R() * .12));
+}
+scene.add(trees);
+
+// landmarks: a stepped art-deco spire in Midtown, a tapered glass supertall downtown
+const deco = new THREE.MeshLambertMaterial({ color: 0xcfc3ad }); patch(deco, WINDOWS);
+const [[dx, dz], [wx, wz]] = LANDMARKS;
+[[64, 58, 90], [52, 46, 230], [40, 34, 320], [26, 22, 368], [14, 12, 390]].forEach(([w, d, h]) => {
+  const m = new THREE.Mesh(bgeo, deco); m.scale.set(w, h, d); m.position.set(dx, 0, dz); scene.add(m); stamp(dx, dz, w, d, h);
+});
+const glow = new THREE.MeshBasicMaterial({ color: 0xffd9a8 });
+const spire = new THREE.Mesh(new THREE.ConeGeometry(4, 62, 8), glow); spire.position.set(dx, 421, dz); scene.add(spire);
+const glass = patch(new THREE.MeshPhongMaterial({ color: 0x7d93b8, specular: 0xffc7a0, shininess: 90 }), WINDOWS);
+const st = new THREE.Mesh(new THREE.CylinderGeometry(22, 44, 415, 4).rotateY(Math.PI / 4).translate(0, 207.5, 0), glass);
+st.position.set(wx, 0, wz); scene.add(st); stamp(wx, wz, 80, 80, 415);
+const mast = new THREE.Mesh(new THREE.CylinderGeometry(.8, 1.8, 125, 6), glow); mast.position.set(wx, 477, wz); scene.add(mast);
+
+// ---------- the hero ----------
+const hero = new THREE.Group(), body = new THREE.Group(); hero.add(body); hero.rotation.order = 'YXZ'; scene.add(hero);
+const suit = new THREE.MeshLambertMaterial({ color: 0x2b3150 });
+const part = (w, h, d, x, y, z, mat = suit, parent = body) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); parent.add(m); return m; };
+part(.5, .7, .28, 0, .25, 0);
+part(.16, .1, .03, 0, .42, -.15, new THREE.MeshBasicMaterial({ color: 0xffb070 }));
+const headM = new THREE.Mesh(new THREE.SphereGeometry(.14, 16, 12), new THREE.MeshLambertMaterial({ color: 0xc89878 })); headM.position.y = .8; body.add(headM);
+part(.18, .8, .2, -.12, -.5, 0); part(.18, .8, .2, .12, -.5, 0);
+const arms = [-.33, .33].map(x => { const g = new THREE.Group(); g.position.set(x, .55, 0); body.add(g); part(.14, .65, .14, 0, -.32, 0, suit, g); return g; });
+const capeG = new THREE.PlaneGeometry(.62, 1.35, 2, 8).translate(0, -.675, 0), capeP = capeG.attributes.position, capeY = capeP.array.filter((_, i) => i % 3 === 1);
+const cape = new THREE.Mesh(capeG, new THREE.MeshLambertMaterial({ color: 0xa3262f, side: THREE.DoubleSide })); cape.position.set(0, .6, .16); body.add(cape);
+
+// ---------- input ----------
+const keys = {};
+let started = false, px = 0, py = 0, aim = false, held = false;
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) && started) e.preventDefault();
+  if (e.code === 'KeyV') fp = !fp;
+  if ((e.code === 'Escape' || e.code === 'KeyP') && started) pause(true);
+});
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; held = false; });
+const cv = renderer.domElement;
+const pt = e => { px = e.clientX / innerWidth * 2 - 1; py = e.clientY / innerHeight * 2 - 1; aim = true; };
+cv.addEventListener('pointermove', pt);
+cv.addEventListener('pointerdown', e => { pt(e); held = true; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointerup', e => { held = false; if (e.pointerType !== 'mouse') aim = false; });
+cv.addEventListener('pointerleave', () => aim = false);
+function pause(p) {
+  started = !p; held = false; $('start').classList.toggle('hide', !p);
+  if (p) { $('go').textContent = 'Resume'; $('msg').textContent = 'Paused. The city waits.'; $('go').focus(); }
+}
+$('go').onclick = () => pause(false);
+$('msg').textContent = 'Sunset over the Hudson. The whole island is yours: 17 km of streets, towers and park.';
+$('go').disabled = false; $('go').focus();
+
+// ---------- flight ----------
+const pos = new THREE.Vector3(150, 130, 1100), fwd = new THREE.Vector3(), camDir = new THREE.Vector3(0, 0, -1);
+let yaw = 0, pitch = 0, roll = 0, speed = 0, fly = 0, shake = 0, fp = false, last = performance.now(), placeName = '';
+const dead = v => Math.sign(v) * Math.max(0, Math.abs(v) - .06) / .94;
+
+function where(x, t) {
+  if (t < 0) return 'New York Harbor';
+  if (x < shoreL(t)) return 'New Jersey';
+  if (x > shoreR(t)) return t < 5600 ? 'Brooklyn' : 'Queens';
+  if (!inIsland(x, t)) return x < cx(t) ? 'Hudson River' : 'East River';
+  if (inPark(x, t)) return 'Central Park';
+  const e = x > cx(t);
+  return t < 900 ? 'Financial District' : t < 1900 ? (e ? 'Chinatown' : 'Tribeca') : t < 3300 ? (e ? 'East Village' : 'Greenwich Village')
+    : t < 4600 ? (e ? 'Gramercy' : 'Chelsea') : t < 8200 ? 'Midtown' : t < 12200 ? (e ? 'Upper East Side' : 'Upper West Side') : t < 14800 ? 'Harlem' : 'Washington Heights';
+}
+
+function step(dt, now) {
+  const k = c => keys[c] ? 1 : 0, on = started ? 1 : 0;
+  const sx = on * ((aim ? dead(px) : 0) + k('KeyD') + k('ArrowRight') - k('KeyA') - k('ArrowLeft'));
+  const sy = on * ((aim ? dead(py) : 0) + k('ArrowDown') - k('ArrowUp'));
+  const thr = on && (held || keys.KeyW), boost = thr && (keys.ShiftLeft || keys.ShiftRight);
+  yaw -= clamp(sx, -1, 1) * 1.7 * dt;
+  pitch = clamp(pitch - clamp(sy, -1, 1) * 1.3 * dt, -1.45, 1.45);
+  const target = thr ? (boost ? 340 : 95) : 0, rate = thr ? (boost ? 1.1 : 1.6) : (on && keys.KeyS ? 3 : .7);
+  speed += (target - speed) * (1 - Math.exp(-rate * dt));
+  fly += (clamp(speed / 35, 0, 1) - fly) * (1 - Math.exp(-4 * dt));
+  roll += (-clamp(sx, -1, 1) * .75 * fly - roll) * (1 - Math.exp(-5 * dt));
+  fwd.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+
+  let nx = pos.x + fwd.x * speed * dt, nz = pos.z + fwd.z * speed * dt, ny = pos.y + (fwd.y * speed + on * (k('Space') - k('KeyC')) * 30) * dt;
+  nx = clamp(nx, -11000, 11000); nz = clamp(nz, -24000, 9000); ny = Math.min(ny, 3000);
+  const h = hAt(nx, nz);
+  if (ny < h + 1) {
+    if (pos.y >= h + .9 || hAt(pos.x, pos.z) >= h - .5) ny = h + 1;            // landing on a roof / skimming the ground
+    else { nx = pos.x; nz = pos.z; ny = Math.max(ny, hAt(nx, nz) + 1); if (speed > 40) shake = Math.min(1, speed / 200); speed *= .2; } // hit a wall
+  }
+  pos.set(nx, ny, nz);
+
+  hero.position.copy(pos); hero.position.y += Math.sin(now * .002) * .12 * (1 - fly);
+  hero.rotation.set(pitch * fly, yaw, roll);
+  body.rotation.x = -Math.PI / 2 * fly;
+  arms.forEach((a, i) => a.rotation.set(Math.PI * .93 * fly + Math.sin(now * .002 + i) * .05 * (1 - fly), 0, (i ? -1 : 1) * .12 * (1 - fly)));
+  for (let i = 0; i < capeY.length; i++) {
+    const d = -capeY[i];
+    capeP.setZ(i, d * (.12 + .1 * (1 - fly)) + Math.sin(now * (.006 + speed * .00012) - d * 5 + i) * .07 * d * (.4 + fly));
+  }
+  capeP.needsUpdate = true;
+
+  camDir.lerp(fwd, 1 - Math.exp(-6 * dt)).normalize();
+  hero.visible = !fp;
+  if (fp) cam.position.copy(pos).addScaledVector(camDir, .3);
+  else cam.position.copy(pos).addScaledVector(camDir, -9).add(v1.set(0, 2.4, 0));
+  cam.position.y = Math.max(cam.position.y, hAt(cam.position.x, cam.position.z) + 1.5);
+  cam.lookAt(v1.copy(pos).addScaledVector(camDir, 30).add(v2.set(0, fp ? 0 : 1, 0)));
+  cam.rotateZ(roll * .35);
+  if (shake > .01) { cam.position.x += (Math.random() - .5) * shake; cam.position.y += (Math.random() - .5) * shake; shake *= Math.exp(-5 * dt); }
+  cam.fov = 68 + speed / 340 * 30; cam.updateProjectionMatrix();
+  sky.position.copy(cam.position);
+  scene.fog.density = 0.000105 / (1 + pos.y / 700); // thinner haze up high so the island stays visible
+
+  $('spd').textContent = Math.round(speed * 3.6);
+  $('alt').textContent = Math.round(pos.y);
+  $('spd').style.color = boost ? 'var(--acc)' : '';
+  const p = where(pos.x, -pos.z);
+  if (p !== placeName) { placeName = p; $('place').textContent = p; }
+}
+
+renderer.setAnimationLoop(now => {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  U.value = now / 1000;
+  step(dt, now);
+  renderer.render(scene, cam);
+});
+}
+</script>
+</body></html>
